@@ -200,7 +200,9 @@ test('the Vercel fetch entry serves list_places through real MCP against the emu
   assert.deepEqual(ids(data.result.structuredContent), ['c1-clients', 'c1-acme', 'c1-board']);
   assert.deepEqual(JSON.parse(data.result.content[0].text), data.result.structuredContent);
   const after = await fixtureDb.collection('folders').get();
-  assert.deepEqual(after.docs.map(doc => doc.data()), before.docs.map(doc => doc.data()));
+  // Other test files add their own areas to the same emulator meanwhile; compare this file's.
+  const own = snapshot => snapshot.docs.filter(doc => doc.id.startsWith('c1-')).map(doc => doc.data());
+  assert.deepEqual(own(after), own(before));
 });
 
 test('MoMs on the same day list the newest-made first, whatever their ids', async () => {

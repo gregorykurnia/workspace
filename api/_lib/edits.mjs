@@ -64,6 +64,8 @@ export async function editMom({ db, owner, origin }, input, now = Date.now()) {
         throw new ConnectorError("This MoM wasn't saved from chat: append or replace a section instead.");
       }
       content = markdownToHtml(args.markdown);
+      // Markdown that is only scripts, styles or comments would sanitize to nothing and wipe the MoM.
+      if (!content.trim()) throw new ConnectorError(editInputMessage);
       syncFields = { syncedHash: hashContent(content), ...(args.artifact && { artifact: args.artifact }) };
     } else if (args.mode === 'append') {
       content = before + markdownToHtml(args.markdown);

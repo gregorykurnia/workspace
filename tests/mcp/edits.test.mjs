@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
-import { editMom } from '../../api/_lib/edits.mjs';
+import { editInputMessage, editMom } from '../../api/_lib/edits.mjs';
 import { findItems, plainText, readMom, splitSections } from '../../api/_lib/reads.mjs';
 import { markdownToHtml, MAX_CONTENT_BYTES } from '../../api/_lib/saves.mjs';
 import { createHandler } from '../../api/_lib/server.mjs';
@@ -274,6 +274,9 @@ test('a legacy chat MoM can adopt an artifact and undo removes the sync fields i
   await refused(handWritten, args(handWritten, { mode: 'replace_all', artifact }), message);
   await refused(malformed, args(malformed, { mode: 'replace_all' }), message);
   await refused(chat, args(chat, { mode: 'replace_all' }), message);
+  for (const markdown of ['<script>alert(1)</script>', '<!-- note -->', '<style>p{}</style>']) {
+    await refused(chat, args(chat, { mode: 'replace_all', markdown, artifact }), editInputMessage);
+  }
   const original = (await chat.get()).data();
   const synced = await editMom(context, args(chat, { mode: 'replace_all', artifact }), now);
   const replacement = (await chat.get()).data();
