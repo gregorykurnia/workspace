@@ -85,6 +85,35 @@ One tool, `create_area` (spec §J); cut: top-level areas, groupings, renaming, i
   rewrite one section, ask Claude to undo it; check each in the app. Then: "put this in a new sub-area under
   <a real area> called test", and one more level under it; check both in the app, then delete them there.
 
+## Phase 4: Keep an artifact's MoM in step with the artifact
+**Ask (2026-12-01).** "I wonder if there's any possibility for the MoM that has been 'linked' in this way [saved from
+an artifact] to automatically 'synced' when we make changes to the artifact on claude", then yes to sync on ask.
+**What it adds for the owner:** after changing an artifact you saved as a MoM, say "sync it" (or say yes when Claude
+offers) and the MoM's text becomes the artifact's new version, with undo.
+**Smallest design for it.** claude.ai doesn't announce artifact changes, and artifacts are private, so Workbench can't
+pull or be pushed to by itself: the sync runs when the owner asks in chat. `save_mom` remembers which artifact a MoM
+came from, `find_items` finds a MoM by that artifact, and `edit_mom` gains `replace_all` for those MoMs (spec §K).
+Safeguards beyond that, each for a risk the simple design leaves open:
+- **`replace_all` only on MoMs saved from chat:** one that already has `artifact`, or one with `source: 'claude-chat'`
+  when the call names the artifact (so MoMs saved from an artifact before this change can sync too); otherwise one
+  wrong call wipes a hand-written MoM.
+- **`changedSinceSync` from a hash of the content at the last sync:** a sync would silently wipe text someone added
+  in Workbench; Claude warns and offers to append instead. The existing stale check, backup and `undo` still apply.
+Cut (follow-ups if wanted): sync with no ask (not possible today); a "from an artifact" badge in the app; syncing
+files, links, or code, HTML and React artifacts (those save as files).
+- [ ] C9 Artifact sync (spec §K). Files: `api/_lib/saves.mjs`, `api/_lib/reads.mjs`, `api/_lib/edits.mjs`, `api/_lib/instructions.mjs`, `api/_lib/server.mjs` (tool descriptions), `tests/mcp/`. Read spec §C, §F, §G, §H, §K; nothing in `js/`. Done when: `save_mom` with `artifact` stores it and `syncedHash`, without it neither; an empty or over-200 title or a non-http(s) `url` is refused; `find_items` matches words in a MoM's artifact title and link; results and `read_mom` carry `artifact`; a hidden or locked MoM's artifact title never brings it up; `changedSinceSync`: false after a save and after a `replace_all`; true after an `append` or a `replace_section`; after an `undo` of a `replace_all`, back to what it was before that sync; `replace_all` writes content, `edited`, `prevEdited`, `editedBy`, `syncedHash` and a backup in one transaction; with `artifact` on a `claude-chat` MoM it sets or renames the MoM's `artifact`; `undo` puts back content and `syncedHash`; refused with nothing written: `replace_all` on a MoM with no `artifact` that isn't `claude-chat` or gets none in the call, empty or whitespace markdown, a stale `expectEdited`, a hidden, locked or old-format MoM, a result over 500 KB; `replace_all` goes through `save_mom`'s converter: `<script>`, `onerror` and `javascript:` links come out; the instructions hold step 11; `save_mom`'s and `edit_mom`'s descriptions each add one line on it; `npm run test:mcp` passes; `node --check` on changed files [no look] · Sol Max: rewrites saved MoMs
+- [ ] R4 Phase 4 review: read C9's diff against §H and §K; run `npm run test:mcp` once; hunt for a `replace_all` that reaches a hand-written MoM or skips the stale check or the backup, a `changedSinceSync` that is wrong after an app edit or right after opening a synced MoM in the editor with no typing (the editor re-saving its own HTML), an app write to an existing MoM that drops `artifact` or `syncedHash` (a `set` without merge in `js/data/`), and an artifact title or link that reaches a hidden or locked MoM · Opus 5.5 High: phase review of Sol-built work
+
+## Release 3 (owner)
+- [ ] O7 *owner*: say "release the connector". Claude merges `main` into `chat-connector` if it moved, runs
+  `npm run test:unit` and `npm run test:mcp`, then `git push origin chat-connector:main` (fast-forward only; if it's
+  blocked, run it yourself with `!`), and checks `/api/mcp/wrong` answers 404 on the live site. No new settings.
+- [ ] O8 *owner*: in a new chat, make a short artifact and save it as a MoM in a test area; change one line of the
+  artifact and say "sync it"; check the MoM in the app shows the change (tables and lists intact); open it in the app
+  without typing, sync again and check Claude doesn't warn; add a line in the app, sync again and check Claude warns
+  first; say "undo" and check the app; then delete the test MoM. Then say "sync it" for an artifact saved before this
+  release and check it syncs.
+
 ## Spec
 
 **§A Server.** `api/mcp/[secret].mjs`: a Vercel Node function taking a web `Request`. Same libraries and versions as
@@ -193,3 +222,23 @@ otherwise writes the app's new-area record (`js/ui/area.js`): `id`, `name` (trim
 10. New sub-areas only when the owner asks or agrees; find the parent with `list_places` (several matches → ask which);
    propose the full new path and create after the owner's yes (not again if they named parent and name); deeper levels
    one call each; `created: false` → say it already existed (and if it's private) and use it.
+
+**§K Artifact sync.** `save_mom` takes an optional `artifact: { title, url? }` (`title` trimmed, nonempty, ≤ 200;
+`url` http or https, a published artifact or Claude Doc link). With it, the MoM also stores `artifact` and
+`syncedHash` = SHA-256 hex of the stored `content`. `find_items`' query words also match a MoM's `artifact.title`
+and `artifact.url` (as `title` in `matchedIn`), and its MoM results and `read_mom` return `artifact` (or null).
+`read_mom` also returns `changedSinceSync`: for a MoM with `artifact`, true when the hash of the current `content`
+differs from `syncedHash`; otherwise null. `edit_mom` gains `mode: 'replace_all'` with `markdown` (not empty or
+whitespace) and an optional `artifact`: §H's checks, then the MoM must have `artifact`, or have `source:
+'claude-chat'` and get `artifact` in the call (else "This MoM wasn't saved from chat: append or replace a section
+instead."). The whole `content` becomes `markdown` through `save_mom`'s converter and sanitizer, `syncedHash` is set
+to its hash, a given `artifact` replaces the stored one, and the write and backup are as §H's (backup `mode:
+'replace_all'`, plus the old `syncedHash` and `artifact`, which `undo` also puts back). The plain-section rule
+doesn't apply: the artifact is the source. What Claude is told, added to §J:
+11. Saving a text or markdown artifact as a MoM: pass `artifact` with its title and, if published, its link (code,
+   HTML and React artifacts save as files). When the owner asks to sync, or after you change an artifact this chat
+   saved, offer once: find the MoM (the id from the save, or `find_items` with the artifact's title; several matches
+   → list them and ask, as step 7), `read_mom`, show what changes, and after the owner's yes call `edit_mom`
+   `replace_all` with the whole artifact, never a shortened one, passing `artifact` if its title or link changed or
+   the MoM has none yet. If `changedSinceSync` is true, say the MoM was edited in Workbench since the last sync and
+   that syncing replaces those edits; offer to append the new version instead.
