@@ -105,9 +105,9 @@ files, links, or code, HTML and React artifacts (those save as files).
 - [x] R4 Phase 4 review: read C9's diff against §H and §K; run `npm run test:mcp` once; hunt for a `replace_all` that reaches a hand-written MoM or skips the stale check or the backup, a `changedSinceSync` that is wrong after an app edit or right after opening a synced MoM in the editor with no typing (the editor re-saving its own HTML), an app write to an existing MoM that drops `artifact` or `syncedHash` (a `set` without merge in `js/data/`), and an artifact title or link that reaches a hidden or locked MoM · Opus 5.5 High: phase review of Sol-built work. Done 2026-12-01: fixed in review (markup-only `replace_all` wiped the body; a cross-file test race); no fix rows.
 
 ## Release 3 (owner)
-- [ ] O7 *owner*: say "release the connector". Claude merges `main` into `chat-connector` if it moved, runs
+- [x] O7 *owner*: say "release the connector". Claude merges `main` into `chat-connector` if it moved, runs
   `npm run test:unit` and `npm run test:mcp`, then `git push origin chat-connector:main` (fast-forward only; if it's
-  blocked, run it yourself with `!`), and checks `/api/mcp/wrong` answers 404 on the live site. No new settings.
+  blocked, run it yourself with `!`), and checks `/api/mcp/wrong` answers 404 on the live site. No new settings. Done 2026-12-01 (`54e0347`).
 - [ ] O8 *owner*: in a new chat, make a short artifact and save it as a MoM in a test area; change one line of the
   artifact and say "sync it"; check the MoM in the app shows the change (tables and lists intact); open it in the app
   without typing, sync again and check Claude doesn't warn; add a line in the app, sync again and check Claude warns
