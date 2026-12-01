@@ -1,6 +1,7 @@
 import './setup.mjs';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { deleteApp, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -28,13 +29,13 @@ after(async () => {
   for (const app of getApps()) await deleteApp(app);
 });
 
-test('SDK Streamable HTTP discovers eight tools and all ten instructions, then saves notes, a link and an uploaded PDF', async t => {
+test('SDK Streamable HTTP discovers eight tools and all eleven instructions, then saves notes, a link and an uploaded PDF', async t => {
   const client = await connectClient(http.origin);
   t.after(() => client.close());
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name), ['list_places', 'save_mom', 'save_link', 'save_file', 'find_items', 'read_mom', 'edit_mom', 'create_area']);
   const steps = client.getInstructions().split('\n').slice(1);
-  assert.equal(steps.length, 10);
+  assert.equal(steps.length, 11);
   const required = [
     ['Pick the form', 'whole chat → MoM', 'web address', '→ link', 'owner uploaded', '→ file'],
     ['Call list_places', 'client, project or topic words', 'without a query if nothing matches'],
@@ -46,6 +47,7 @@ test('SDK Streamable HTTP discovers eight tools and all ten instructions, then s
     ['notes or exact content', 'quote what read_mom returns', 'say so when summarising instead'],
     ['read_mom first', 'new text', 'before → after', "owner's yes in chat", "tool approval prompt isn't a yes", 'Prefer append', 'only when asked to change existing text', "section isn't plain", 'formatting would be lost', 'offer to append instead', 'changed since you read it', 'read again and show the change again', 'give the link', '"undo" puts it back', "answer was lost, read the MoM again and ask before retrying"],
     ['New sub-areas', 'only when the owner asks for one', 'Call list_places to find the parent', 'ask which', 'full new path', "create_area only after the owner's yes", "already named the parent and the name, don't ask again", 'each level in turn', 'created: false'],
+    ['text or Markdown artifact', 'title and its published link', 'code, HTML and React artifacts as files', 'Offer once to sync', 'id from the save', 'find_items', 'ask which', 'read_mom', 'show what will change', "owner's yes in chat", 'replace_all', 'expectEdited', 'full artifact content', 'title or link changed', 'changedSinceSync', 'syncing replaces those edits', 'offer to append'],
   ];
   required.forEach((phrases, i) => {
     assert.ok(steps[i].startsWith(`${i + 1}. `));
@@ -57,6 +59,8 @@ test('SDK Streamable HTTP discovers eight tools and all ten instructions, then s
     assert.match(tool.description, /ask before retrying/);
   }
   const descriptions = Object.fromEntries(tools.map(tool => [tool.name, tool.description]));
+  assert.match(descriptions.save_mom.split('\n')[1], /artifact with its title and its published link/);
+  assert.match(descriptions.edit_mom.split('\n')[1], /replace_all.*full artifact.*changedSinceSync/);
   for (const phrase of ['meeting, client or topic', 'relative dates', 'Asia/Jakarta', 'yyyy-mm-dd', 'say the date used', 'latest date not in the future', 'One MoM match: read_mom', 'up to five', 'title, date and path', 'ask which', 'never choose yourself', 'none:', 'fewer words']) assert.ok(descriptions.find_items.includes(phrase), phrase);
   for (const phrase of ['find_items', 'quote what read_mom returns', 'summarising', 'Read before editing', 'before → after', "owner's yes in chat", 'plain: false', 'append instead']) assert.ok(descriptions.read_mom.includes(phrase), phrase);
   for (const phrase of ['read_mom first', 'new text', 'before → after', 'only after the owner says yes in chat', 'tool approval is not a yes', 'Prefer append', 'only when asked to change existing text', 'plain is false', 'formatting would be lost', 'append instead', 'expectEdited', 'read again and show the change again', 'give the link', 'undo puts it back', 'answer was lost', 'ask before retrying']) assert.ok(descriptions.edit_mom.includes(phrase), phrase);
@@ -76,6 +80,7 @@ test('SDK Streamable HTTP discovers eight tools and all ten instructions, then s
     assert.deepEqual(saved.createdBy, { uid: owner.uid, name: owner.displayName });
   }
   const note = (await db.collection('moms').doc(mom.id).get()).data();
+  assert.ok(!Object.hasOwn(note, 'artifact') && !Object.hasOwn(note, 'syncedHash'));
   for (const html of ['<h1>Connector minutes</h1>', '<ul>', '☐ Send the report', '<table>']) assert.ok(note.content.includes(html), html);
   assert.equal(note.title, NOTES.title);
   assert.equal((await db.collection('docs').doc(link.id).get()).data().url, LINK.url);
@@ -89,7 +94,10 @@ test('SDK Streamable HTTP discovers eight tools and all ten instructions, then s
   assert.ok(refreshed.places.find(area => area.id === place.area.id).recentMoms.some(item => item.title === NOTES.title));
   const matches = await callTool(client, 'find_items', { areaId: place.area.id, query: NOTES.title, kind: 'mom' });
   assert.deepEqual(matches.items.map(item => item.id), [mom.id]);
+  assert.equal(matches.items[0].artifact, null);
   const pulled = await callTool(client, 'read_mom', { id: mom.id });
+  assert.equal(pulled.artifact, null);
+  assert.equal(pulled.changedSinceSync, null);
   assert.equal(pulled.title, NOTES.title);
   assert.match(pulled.markdown, /# Connector minutes/);
   assert.ok(pulled.sections.every(section => section.plain));
@@ -172,6 +180,88 @@ test('Streamable HTTP finds and reads a MoM, appends, replaces one numbered sect
   assert.equal(history[0].content, before.content);
   assert.equal(history[1].content, afterAppend.content);
   assert.equal(history[2].afterEdited, undone.edited);
+});
+
+test('SDK saves and finds a linked artifact, syncs its full content and undoes the sync', async t => {
+  const client = await connectClient(http.origin);
+  t.after(() => client.close());
+  const artifact = { title: 'C9 Quarterly Folio', url: 'https://example.test/artifact-rev-a' };
+  const input = { areaId: place.area.id, title: 'C9 MoM', markdown: '## Summary\n\nOriginal artifact text.' };
+  const saved = await callTool(client, 'save_mom', {
+    ...input, artifact: { title: `  ${artifact.title}  `, url: `  ${artifact.url}  ` },
+  });
+  editedIds.add(saved.id);
+  const duplicate = await callTool(client, 'save_mom', { ...input, artifact: { title: artifact.title.toLowerCase() } });
+  const ref = db.collection('moms').doc(saved.id);
+  const read = () => callTool(client, 'read_mom', { id: saved.id });
+  const find = query => callTool(client, 'find_items', { areaId: place.area.id, kind: 'mom', query });
+  const edit = (expectEdited, mode, extra = {}) => callTool(client, 'edit_mom', { id: saved.id, expectEdited, mode, ...extra });
+  const original = (await ref.get()).data();
+  assert.deepEqual(original.artifact, artifact);
+  assert.equal(original.syncedHash, createHash('sha256').update(original.content).digest('hex'));
+  assert.deepEqual((await find('QUARTERLY FOLIO')).items.map(item => item.id).sort(), [saved.id, duplicate.id].sort());
+  const originalQuery = 'FOLIO ARTIFACT-REV-A';
+  const matches = await find(originalQuery);
+  assert.deepEqual(matches.items.map(item => item.id), [saved.id]);
+  assert.deepEqual(matches.items[0].artifact, artifact);
+  assert.equal(matches.items[0].matchedIn, 'title');
+  assert.equal(matches.items[0].title, input.title);
+  const firstRead = await read();
+  assert.deepEqual(firstRead.artifact, artifact);
+  assert.equal(firstRead.changedSinceSync, false);
+  await ref.update({ content: original.content + '<p>Edited outside chat.</p>' });
+  assert.equal((await read()).changedSinceSync, true);
+  await ref.update({ content: original.content });
+  await ref.update({ edited: firstRead.edited + 1 });
+  assert.equal((await read()).changedSinceSync, false);
+
+  const section = await edit(firstRead.edited + 1, 'replace_section', { section: 1, markdown: '## Summary\n\nManual rewrite.' });
+  const revised = await read();
+  assert.match(revised.markdown, /Manual rewrite/);
+  assert.equal(revised.changedSinceSync, true);
+  const sectionUndone = await edit(section.edited, 'undo');
+  assert.equal((await read()).changedSinceSync, false);
+  const append = await edit(sectionUndone.edited, 'append', { markdown: 'Manual addition.' });
+  assert.equal((await read()).changedSinceSync, true);
+  const beforeSync = (await ref.get()).data();
+  assert.equal(beforeSync.syncedHash, original.syncedHash);
+
+  const renamed = { title: 'C9 Revised Portfolio' };
+  const synced = await edit(append.edited, 'replace_all', {
+    artifact: renamed,
+    markdown: '## Updated\n\n- [x] Revised\n\n| Owner | Status |\n| --- | --- |\n| Ayu | Ready |'
+      + '\n\n<script>fixture</script>\n\n<p onerror="fixture"><a href="javascript:void(0)">Safe text</a></p>',
+  });
+  const updated = (await ref.get()).data();
+  assert.equal(updated.edited, synced.edited);
+  assert.equal(updated.prevEdited, append.edited);
+  assert.deepEqual(updated.editedBy, { uid: owner.uid, name: owner.displayName });
+  assert.deepEqual(updated.artifact, renamed);
+  assert.match(updated.content, /<h2>Updated<\/h2>[\s\S]*<li>☑ Revised<\/li>[\s\S]*<table>[\s\S]*<a>Safe text<\/a>/);
+  assert.doesNotMatch(updated.content, /script|onerror|Original artifact text|Manual addition/i);
+  assert.equal(updated.syncedHash, createHash('sha256').update(updated.content).digest('hex'));
+  const { savedAt, ...backup } = (await db.collection('mom_backups').doc(synced.backupId).get()).data();
+  assert.deepEqual(backup, {
+    momId: saved.id, content: beforeSync.content, edited: append.edited, afterEdited: synced.edited,
+    mode: 'replace_all', artifact, syncedHash: original.syncedHash,
+  });
+  assert.equal(synced.edited, Math.max(savedAt, append.edited + 1));
+  const syncedRead = await read();
+  assert.deepEqual(syncedRead.artifact, renamed);
+  assert.equal(syncedRead.changedSinceSync, false);
+  assert.equal((await find(originalQuery)).total, 0);
+  assert.deepEqual((await find('revised portfolio')).items.map(item => item.id), [saved.id]);
+
+  await edit(synced.edited, 'undo');
+  const restored = (await ref.get()).data();
+  assert.equal(restored.content, beforeSync.content);
+  assert.equal(restored.syncedHash, original.syncedHash);
+  const undone = await read();
+  assert.deepEqual(undone.artifact, artifact);
+  assert.match(undone.markdown, /Manual addition/);
+  assert.equal(undone.changedSinceSync, true);
+  assert.equal((await find('revised portfolio')).total, 0);
+  assert.deepEqual((await find(originalQuery)).items.map(item => item.id), [saved.id]);
 });
 
 test('a lost HTTP edit reply survives reconnecting; retrying the stale read cannot append twice', async t => {

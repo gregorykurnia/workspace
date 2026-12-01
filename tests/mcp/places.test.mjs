@@ -17,7 +17,7 @@ const otherUid = 'c1-other-admin';
 const longName = 'Long area '.repeat(600);
 const folders = [
   { id: 'c1-clients', name: 'Clients' },
-  { id: 'c1-acme', name: 'Acme', parent: 'c1-clients' },
+  { id: 'c1-acme', name: 'Acme-C1', parent: 'c1-clients' },
   { id: 'c1-board', name: 'Board', parent: 'c1-acme' },
   { id: 'c1-internal', name: 'Internal', privateTo: null },
   { id: 'c1-own', name: 'Owner private', privateTo: OWNER_UID },
@@ -113,7 +113,7 @@ test('another admin, deleted ancestors, missing parents and cycles are hidden; o
   assert.equal(value.places.find(place => place.id === 'c1-own').private, true);
   assert.equal(value.places.find(place => place.id === 'c1-own-child').private, true);
   assert.equal(value.places.find(place => place.id === 'c1-board').private, false);
-  assert.equal(value.places.find(place => place.id === 'c1-board').path, 'Clients › Acme › Board');
+  assert.equal(value.places.find(place => place.id === 'c1-board').path, 'Clients › Acme-C1 › Board');
   assert.equal(value.hasMore, false);
 });
 
@@ -144,12 +144,13 @@ test('only the latest three visible MoM titles and dates are shown; direct and i
 });
 
 test('query matches all words across paths, grouping names and titles, ignoring case, and keeps parents', async () => {
-  for (const query of ['  ACME  BUDGET ', 'shared WORKSHOP', 'board strategy']) {
+  for (const query of ['  ACME-C1  BUDGET ', 'shared WORKSHOP', 'board strategy', 'acme-c1']) {
     assert.deepEqual(ids(await read({ query })), ['c1-clients', 'c1-acme', 'c1-board']);
   }
-  assert.deepEqual(ids(await read({ query: 'acme' })), ['c1-clients', 'c1-acme', 'c1-board']);
   assert.deepEqual(await read({ query: 'no-such-topic' }), { places: [], hasMore: false });
-  assert.deepEqual(await read({ query: '  ' }), await read());
+  // Other test files write their own areas in the same emulator.
+  const fixturePlaces = ({ places }) => places.filter(place => place.id.startsWith('c1-'));
+  assert.deepEqual(fixturePlaces(await read({ query: '  ' })), fixturePlaces(await read()));
   for (const query of ['Other admin private', 'Other admin grouping', 'Other private files', 'Deleted grouping', 'Other private agenda', 'Secret locked agenda', 'Secret child agenda', 'Old search phrase']) {
     assert.deepEqual(await read({ query }), { places: [], hasMore: false }, query);
   }
@@ -172,7 +173,7 @@ test('renaming, moving, changing privacy and deleting a parent are reflected on 
     { id: 'c1-refresh-child', name: 'Child', parent: 'c1-refresh' },
   ]);
   const ref = fixtureDb.collection('folders').doc('c1-refresh');
-  assert.equal((await read()).places.find(place => place.id === ref.id).path, 'Clients › Acme › Before');
+  assert.equal((await read()).places.find(place => place.id === ref.id).path, 'Clients › Acme-C1 › Before');
   await ref.update({ name: 'After', parent: 'c1-internal' });
   assert.equal((await read()).places.find(place => place.id === 'c1-refresh-child').path, 'Internal › After › Child');
   await ref.update({ privateTo: otherUid });

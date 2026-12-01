@@ -161,7 +161,9 @@ test('hidden items, groupings, ancestors and locked files are absent even from c
 
 test('editor HTML becomes numbered markdown sections with tables, tasks, links, colour and images', async () => {
   const result = await read('c5-meeting');
-  assert.deepEqual(Object.keys(result).sort(), ['id', 'title', 'date', 'path', 'tags', 'url', 'edited', 'format', 'markdown', 'sections'].sort());
+  assert.deepEqual(Object.keys(result).sort(), ['id', 'title', 'date', 'path', 'tags', 'url', 'edited', 'format', 'markdown', 'sections', 'artifact', 'changedSinceSync'].sort());
+  assert.equal(result.artifact, null);
+  assert.equal(result.changedSinceSync, null);
   assert.equal(result.id, 'c5-meeting');
   assert.equal(result.edited, 123);
   assert.equal(result.format, 'html');

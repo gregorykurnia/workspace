@@ -3,6 +3,7 @@ import { NodeHtmlMarkdown } from 'node-html-markdown';
 import { z } from 'zod';
 import { isVisible, label } from './destinations.mjs';
 import { ConnectorError } from './firebase.mjs';
+import { artifactInput, hashContent } from './saves.mjs';
 
 const validId = value => typeof value === 'string' && value.length > 0 && !value.includes('/')
   && !['.', '..'].includes(value) && Buffer.byteLength(value) <= 1500;
@@ -137,6 +138,7 @@ function time(value) {
 }
 const day = value => time(value) === null ? null : days.format(time(value));
 const tagsOf = item => Array.isArray(item.tags) ? item.tags.filter(tag => typeof tag === 'string') : [];
+const artifactOf = item => artifactInput.safeParse(item.artifact).data ?? null;
 const itemTitle = (item, kind) => label(kind === 'mom' ? item.title : item.name, kind === 'mom' ? 'Untitled meeting' : 'Untitled file');
 const appUrl = (origin, item, kind) => new URL(kind === 'mom' ? `/#/mom/${encodeURIComponent(item.id)}` : `/#/areas/${encodeURIComponent(item.folderId)}`, origin).href;
 
@@ -173,7 +175,7 @@ const fields = {
   folders: ['name', 'parent', 'privateTo', 'deleted', 'pw'],
   momfolders: ['name', 'folderId', 'holds', 'privateTo', 'deleted'],
   docfolders: ['name', 'folderId', 'privateTo', 'deleted'],
-  moms: ['title', 'date', 'created', 'folderId', 'momFolderId', 'privateTo', 'deleted', 'pw', 'tags', 'note', 'content'],
+  moms: ['title', 'date', 'created', 'folderId', 'momFolderId', 'privateTo', 'deleted', 'pw', 'tags', 'note', 'content', 'artifact'],
   docs: ['name', 'added', 'folderId', 'docFolderId', 'privateTo', 'deleted', 'pw', 'uploaded', 'url', 'note', 'tags'],
 };
 
@@ -203,7 +205,8 @@ export async function findItems({ db, owner, origin }, input = {}) {
         const dateValue = kind === 'mom' ? item.date : item.added, date = day(dateValue);
         if ((args.from || args.to) && (!date || (args.from && date < args.from) || (args.to && date > args.to))) continue;
         const title = itemTitle(item, kind), tags = tagsOf(item), note = typeof item.note === 'string' ? item.note : '';
-        const titleText = [title, ...tags, note].join(' ').toLowerCase();
+        const artifact = kind === 'mom' ? artifactOf(item) : null;
+        const titleText = [title, ...tags, note, artifact?.title, artifact?.url].join(' ').toLowerCase();
         const metadata = [titleText, place.path].join(' ').toLowerCase();
         const bodyWords = words.filter(word => !metadata.includes(word));
         let body;
@@ -217,7 +220,7 @@ export async function findItems({ db, owner, origin }, input = {}) {
           kind, id: item.id, title, date, path: place.path, tags,
           matchedIn: bodyWords.length ? 'body' : words.length && !words.some(word => titleText.includes(word)) ? 'place' : 'title',
           ...(bodyWords.length && { snippet: snippet(body, bodyWords) }), url: appUrl(origin, item, kind),
-          ...(kind !== 'mom' && { address: typeof item.url === 'string' ? item.url : '', note }),
+          ...(kind === 'mom' ? { artifact } : { address: typeof item.url === 'string' ? item.url : '', note }),
           time: time(dateValue) ?? -Infinity, created: time(item.created) ?? -Infinity,
         });
       }
@@ -238,9 +241,11 @@ export async function readMom({ db, owner, origin }, input) {
     const place = await visiblePlace(get, owner.uid, item, 'mom');
     if (!place) throw new ConnectorError('No MoM with that id.');
     const content = typeof item.content === 'string' ? item.content : '', ops = delta(content);
+    const artifact = artifactOf(item);
     return {
       id: item.id, title: itemTitle(item, 'mom'), date: day(item.date), path: place.path, tags: tagsOf(item),
       url: appUrl(origin, item, 'mom'), edited: item.edited ?? null,
+      artifact, changedSinceSync: artifact ? hashContent(content) !== item.syncedHash : null,
       format: ops ? 'old' : 'html', markdown: ops ? deltaText(ops).trim() : markdown.translate(content),
       ...(!ops && { sections: splitSections(content).map(({ html, ...section }) => section) }),
     };

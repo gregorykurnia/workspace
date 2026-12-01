@@ -25,6 +25,7 @@ let app, db, context, handler;
 const fixtures = [];
 const mom = (extra = {}) => ({ areaId: 'c2-area', title: 'Meeting', markdown: '# Notes', ...extra });
 const link = (extra = {}) => ({ areaId: 'c2-area', name: 'Reference', url: 'https://example.test/reference', ...extra });
+const artifact = { title: 'C9 Board summary', url: 'https://example.test/board-artifact' };
 const env = {
   MCP_SECRET: SECRET, WORKBENCH_OWNER_EMAIL: OWNER_EMAIL,
   FIRESTORE_EMULATOR_HOST: process.env.FIRESTORE_EMULATOR_HOST,
@@ -211,7 +212,14 @@ test('wrong-area, missing, private, deleted and wrong-kind groupings are refused
   assert.deepEqual(await savedIds(), before);
 });
 
-test('missing, blank, wrong-type, invalid dates and document-path inputs fail before context lookup', async () => {
+test('a trimmed 200-character artifact title and a complete HTTP URL are accepted', async () => {
+  const title = 'a'.repeat(200);
+  const saved = (await call('save_mom', mom({ artifact: { title: ` ${title} `, url: ' HTTP://example.test/doc ' } }))).result;
+  assert.deepEqual((await db.collection('moms').doc(saved.structuredContent.id).get()).data().artifact,
+    { title, url: 'HTTP://example.test/doc' });
+});
+
+test('missing, blank, wrong-type, invalid dates, document-path or artifact inputs fail before context lookup', async () => {
   let lookups = 0;
   const isolated = createHandler({ env, getContext: async () => { lookups++; return context; } });
   const before = await savedIds();
@@ -220,6 +228,8 @@ test('missing, blank, wrong-type, invalid dates and document-path inputs fail be
     ['save_mom', mom({ markdown: undefined })], ['save_mom', mom({ markdown: 1 })], ['save_mom', mom({ tags: 'board' })],
     ['save_mom', mom({ date: '2026-02-30' })], ['save_mom', mom({ date: '12/11/2026' })],
     ['save_mom', mom({ areaId: 'folders/id' })], ['save_mom', mom({ areaId: 'a'.repeat(1501) })],
+    ...[null, {}, { title: '' }, { title: ' \t\n ' }, { title: 'a'.repeat(201) }].map(artifact => ['save_mom', mom({ artifact })]),
+    ...['', 'ftp://example.test/doc', '//example.test/doc', 'https://'].map(url => ['save_mom', mom({ artifact: { ...artifact, url } })]),
     ['save_link', {}], ['save_link', link({ name: '   ' })], ['save_link', link({ url: 123 })],
     ['save_link', link({ kind: 'presentation' })], ['save_link', link({ groupId: 'x/y' })],
   ]) {
@@ -283,7 +293,7 @@ test('failed reads and failures after staging a create commit nothing and reveal
       if (halfway) await callback(transaction);
       throw new Error('secret-database-address-and-key');
     }));
-    for (const [name, args] of [['save_mom', mom()], ['save_link', link()]]) {
+    for (const [name, args] of [['save_mom', mom({ artifact })], ['save_link', link()]]) {
       const data = await call(name, args);
       assert.equal(data.result.isError, true);
       assert.match(data.result.content[0].text, /Check Workbench before retrying; it may have saved/);
@@ -295,7 +305,7 @@ test('failed reads and failures after staging a create commit nothing and reveal
 });
 
 test('lost commit acknowledgement saves once, warns before retry, and an explicit retry stays a separate save', async t => {
-  for (const [name, args] of [['save_mom', mom()], ['save_link', link()]]) {
+  for (const [name, args] of [['save_mom', mom({ artifact })], ['save_link', link()]]) {
     const before = await savedIds();
     const original = db.runTransaction.bind(db);
     const patch = t.mock.method(db, 'runTransaction', async callback => {
@@ -315,7 +325,7 @@ test('lost commit acknowledgement saves once, warns before retry, and an explici
 });
 
 test('closing the caller immediately after commit leaves exactly one complete saved item', async t => {
-  for (const [name, args] of [['save_mom', mom()], ['save_link', link()]]) {
+  for (const [name, args] of [['save_mom', mom({ artifact })], ['save_link', link()]]) {
     const before = await savedIds();
     const abort = new AbortController();
     const original = db.runTransaction.bind(db);
@@ -337,6 +347,10 @@ test('closing the caller immediately after commit leaves exactly one complete sa
     assert.equal(record.source, 'claude-chat');
     assert.deepEqual(record.createdBy, context.owner);
     assert.equal(record.privateTo, null);
+    if (name === 'save_mom') {
+      assert.deepEqual(record.artifact, artifact);
+      assert.match(record.syncedHash, /^[a-f0-9]{64}$/);
+    }
   }
 });
 

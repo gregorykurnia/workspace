@@ -1,6 +1,7 @@
 import { OWNER_EMAIL, OWNER_UID, SECRET, request, rpc, rpcResponse } from './setup.mjs';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { editMom } from '../../api/_lib/edits.mjs';
@@ -9,6 +10,8 @@ import { markdownToHtml, MAX_CONTENT_BYTES } from '../../api/_lib/saves.mjs';
 import { createHandler } from '../../api/_lib/server.mjs';
 
 const other = 'c6-other-admin', now = Date.parse('2026-11-12T12:00:00Z');
+const artifact = { title: 'C9 Source', url: 'https://example.test/source' };
+const sha256 = content => createHash('sha256').update(content).digest('hex');
 const rich = '<p>Intro &amp; context</p>\n<h2>Decisions</h2><p>First decision.</p>\n'
   + '<h2>Decisions</h2><p>Second decision.</p>\n'
   + '<h3>Rich</h3><p style="color: red"><span class="font">Colour</span></p>'
@@ -183,8 +186,8 @@ test('empty section zero and empty replacement are valid; two same-millisecond w
 });
 
 test('stale expectEdited, including a numerically equal string, writes neither content nor backup', async () => {
-  const ref = await newMom();
-  for (const expectEdited of [null, 99, '100']) for (const mode of ['append', 'replace_section', 'undo']) {
+  const ref = await newMom({ artifact });
+  for (const expectEdited of [null, 99, '100']) for (const mode of ['append', 'replace_section', 'replace_all', 'undo']) {
     await refused(ref, args(ref, { expectEdited, mode, section: 1 }), 'This MoM changed since you read it: read it again.');
   }
 });
@@ -198,22 +201,28 @@ test('an exhausted or unsafe stored numeric version is refused instead of reusin
 });
 
 test('hidden, deleted, locked, missing and malformed destinations have the same not-found refusal for all modes', async () => {
+  const hiddenArtifact = { title: 'C9 Nonpublic Source', url: 'https://example.test/nonpublic-address' };
   const cases = [
     ...['c6-other', 'c6-under-other', 'c6-deleted', 'c6-under-deleted', 'c6-locked', 'c6-under-locked',
       'c6-orphan', 'c6-cycle', 'c6-bad-parent', 'c6-missing', false].map(folderId => ({ folderId, momFolderId: undefined })),
     { privateTo: other }, { privateTo: '' }, { deleted: true }, { pw: 'own-lock' },
     ...['c6-hidden-group', 'c6-deleted-group', 'c6-moved-group', 'c6-missing', false, 'bad/id'].map(momFolderId => ({ momFolderId })),
   ];
-  for (const data of cases) hidden.push(await newMom(data));
+  for (const data of cases) hidden.push(await newMom({ ...data, artifact: hiddenArtifact }));
   for (const ref of [...hidden, db.collection('moms').doc('c6-missing')]) {
-    for (const mode of ['append', 'replace_section', 'undo']) await refused(ref, args(ref, { mode, section: 1 }), 'No MoM with that id.');
+    for (const mode of ['append', 'replace_section', 'replace_all', 'undo']) {
+      await refused(ref, args(ref, { mode, section: 1 }), 'No MoM with that id.');
+    }
+  }
+  for (const query of [hiddenArtifact.title, 'nonpublic-address']) {
+    assert.deepEqual(await findItems(context, { query }), { items: [], total: 0, hasMore: false });
   }
   assert.deepEqual((await call(args(hidden[0]))).result, (await call(args(db.collection('moms').doc('c6-missing')))).result);
 });
 
 test('old Delta, nonplain sections and nonexistent sections refuse without any writes', async () => {
-  const old = await newMom({ content: JSON.stringify({ ops: [{ insert: 'Legacy\n' }] }) });
-  for (const mode of ['append', 'replace_section', 'undo']) await refused(old, args(old, { mode, section: 0 }),
+  const old = await newMom({ artifact, content: JSON.stringify({ ops: [{ insert: 'Legacy\n' }] }) });
+  for (const mode of ['append', 'replace_section', 'replace_all', 'undo']) await refused(old, args(old, { mode, section: 0 }),
     'This MoM is in the old format: open it in Workbench once, then try again.');
   for (const content of ['<p style="">Colour</p>', '<p class="">Font</p>', '<p data-extra="">Data</p>',
     '<span>Span</span>', '<mark>Highlight</mark>', '<img src="https://example.test/x.png">',
@@ -239,9 +248,9 @@ test('both edit modes use the save_mom sanitizer without sanitizing untouched ri
 
 test('500 KB applies to resulting UTF-8 HTML for append, replacement and undo, with the exact boundary allowed', async () => {
   const overflow = 'MoM content is over 500 KB. Shorten it or save it as a file instead.';
-  const ref = await newMom({ content: `<p>${'界'.repeat(170000)}</p>` });
+  const ref = await newMom({ artifact, content: `<p>${'界'.repeat(170000)}</p>` });
   await refused(ref, args(ref, { markdown: 'x'.repeat(2100) }), overflow);
-  for (const mode of ['append', 'replace_section']) {
+  for (const mode of ['append', 'replace_section', 'replace_all']) {
     await refused(ref, args(ref, { mode, section: 0, markdown: '😀'.repeat(MAX_CONTENT_BYTES / 4 + 1) }), overflow);
     await refused(ref, args(ref, { mode, section: 0, markdown: '<'.repeat(130000) }), overflow);
   }
@@ -250,9 +259,40 @@ test('500 KB applies to resulting UTF-8 HTML for append, replacement and undo, w
   const exact = await newMom({ content: `<p>${'x'.repeat(MAX_CONTENT_BYTES - 7)}</p>` });
   await editMom(context, args(exact, { markdown: '' }), now);
   assert.equal(Buffer.byteLength((await exact.get()).data().content), MAX_CONTENT_BYTES);
+  await editMom(context, args(ref, { mode: 'replace_all', markdown: 'x'.repeat(MAX_CONTENT_BYTES - 8) }), now);
+  assert.equal(Buffer.byteLength((await ref.get()).data().content), MAX_CONTENT_BYTES);
   const oversized = await newMom({ content: `<p>${'x'.repeat(MAX_CONTENT_BYTES)}</p>` });
   const shrink = await editMom(context, args(oversized, { mode: 'replace_section', section: 0, markdown: 'Small' }), now);
   await refused(oversized, args(oversized, { expectEdited: shrink.edited, mode: 'undo' }), overflow);
+});
+
+test('a legacy chat MoM can adopt an artifact and undo removes the sync fields it added', async () => {
+  const handWritten = await newMom(), chat = await newMom({ source: 'claude-chat' });
+  const malformed = await newMom({ artifact: { title: ' ' } });
+  const message = "This MoM wasn't saved from chat: append or replace a section instead.";
+  await refused(handWritten, args(handWritten, { mode: 'replace_all' }), message);
+  await refused(handWritten, args(handWritten, { mode: 'replace_all', artifact }), message);
+  await refused(malformed, args(malformed, { mode: 'replace_all' }), message);
+  await refused(chat, args(chat, { mode: 'replace_all' }), message);
+  const original = (await chat.get()).data();
+  const synced = await editMom(context, args(chat, { mode: 'replace_all', artifact }), now);
+  const replacement = (await chat.get()).data();
+  assert.equal(replacement.content, markdownToHtml('Added'));
+  assert.deepEqual(replacement.artifact, artifact);
+  assert.equal(replacement.syncedHash, sha256(replacement.content));
+  const previous = (await db.collection('mom_backups').doc(synced.backupId).get()).data();
+  assert.equal(previous.artifact, null);
+  assert.equal(previous.syncedHash, null);
+
+  const undone = await editMom(context, args(chat, { mode: 'undo', expectEdited: synced.edited }), now);
+  assert.deepEqual((await chat.get()).data(), { ...original, edited: undone.edited, prevEdited: synced.edited, editedBy: context.owner });
+  assert.equal((await readMom(context, { id: chat.id })).changedSinceSync, null);
+  await editMom(context, args(chat, { mode: 'undo', expectEdited: undone.edited }), now);
+  const restored = (await chat.get()).data();
+  assert.equal(restored.content, replacement.content);
+  assert.deepEqual(restored.artifact, artifact);
+  assert.equal(restored.syncedHash, replacement.syncedHash);
+  assert.equal((await readMom(context, { id: chat.id })).changedSinceSync, false);
 });
 
 test('undo restores only the last chat edit, byte for byte, as a new backed-up version', async () => {
@@ -304,6 +344,30 @@ test('simultaneous edits based on one read commit exactly one content change and
   assert.equal((await backups(ref)).size, 1);
 });
 
+test('a sync racing another sync or append commits one matching set of content, metadata and backup', async () => {
+  for (const mode of ['replace_all', 'append']) {
+    const ref = await newMom({ artifact, syncedHash: sha256(rich) });
+    const edits = [
+      { mode: 'replace_all', markdown: 'First', artifact: { title: 'First revision' } },
+      { mode, markdown: 'Second' },
+    ];
+    const results = await Promise.allSettled(edits.map(input => editMom(context, args(ref, input), now)));
+    assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(results.find(result => result.status === 'rejected').reason.message, 'This MoM changed since you read it: read it again.');
+    const winner = results.findIndex(result => result.status === 'fulfilled');
+    const replacing = edits[winner].mode === 'replace_all';
+    const expectedContent = (replacing ? '' : rich) + markdownToHtml(edits[winner].markdown);
+    const saved = await state(ref);
+    assert.equal(saved.data.content, expectedContent);
+    assert.deepEqual(saved.data.artifact, edits[winner].artifact ?? artifact);
+    assert.equal(saved.data.syncedHash, sha256(replacing ? expectedContent : rich));
+    assert.equal(saved.backups.length, 1);
+    assert.equal(saved.backups[0].afterEdited, saved.data.edited);
+    assert.equal(saved.backups[0].mode, edits[winner].mode);
+    assert.equal(saved.backups[0].content, rich);
+  }
+});
+
 test('transaction retries recheck area privacy, locks, grouping membership and the edited version', async t => {
   for (const [collection, id, change, restore, stale] of [
     ['folders', 'c6-area', { privateTo: other }, { privateTo: null }],
@@ -311,7 +375,7 @@ test('transaction retries recheck area privacy, locks, grouping membership and t
     ['momfolders', 'c6-group', { folderId: 'c6-other' }, { folderId: 'c6-area' }],
     ['moms', null, { edited: 101 }, null, true],
   ]) {
-    const ref = await newMom(), changing = db.collection(collection).doc(id || ref.id);
+    const ref = await newMom({ artifact }), changing = db.collection(collection).doc(id || ref.id);
     const original = (await ref.get()).data();
     const changed = withTransaction(async callback => {
       // Discard the first staged attempt, then retry with the changed database.
@@ -320,7 +384,7 @@ test('transaction retries recheck area privacy, locks, grouping membership and t
       return db.runTransaction(callback);
     });
     if (restore) t.after(() => changing.update(restore));
-    await assert.rejects(editMom(changed, args(ref), now), { message: stale ? 'This MoM changed since you read it: read it again.' : 'No MoM with that id.' });
+    await assert.rejects(editMom(changed, args(ref, { mode: 'replace_all' }), now), { message: stale ? 'This MoM changed since you read it: read it again.' : 'No MoM with that id.' });
     assert.deepEqual((await ref.get()).data(), { ...original, ...(stale ? change : {}) });
     assert.equal((await backups(ref)).size, 0);
     if (restore) await changing.update(restore);
@@ -335,18 +399,24 @@ test('HTTP advertises edit_mom, returns structured results and rejects invalid i
   const response = (await call(args(ref))).result;
   assert.deepEqual(JSON.parse(response.content[0].text), response.structuredContent);
   assert.equal(response.structuredContent.url, `http://localhost/#/mom/${ref.id}`);
+  const beforeInvalid = await state(ref);
   const noContext = createHandler({ env, getContext: () => assert.fail('Invalid input reached Firebase') });
   for (const input of [{}, { ...args(ref), id: ' ' }, { ...args(ref), id: 'bad/id' }, { ...args(ref), id: 'x'.repeat(1501) },
     { ...args(ref), expectEdited: undefined }, { ...args(ref), expectEdited: {} }, { ...args(ref), expectEdited: false },
     { ...args(ref), mode: 'delete' }, { ...args(ref), markdown: undefined }, { ...args(ref), markdown: 123 },
-    { ...args(ref), mode: 'replace_section' }, ...[-1, 0.5, '1'].map(section => ({ ...args(ref), mode: 'replace_section', section }))]) {
+    { ...args(ref), mode: 'replace_section' }, ...[-1, 0.5, '1'].map(section => args(ref, { mode: 'replace_section', section })),
+    ...[undefined, '', ' \n\t '].map(markdown => args(ref, { mode: 'replace_all', markdown })),
+    ...[{ title: '' }, { title: 'x'.repeat(201) }, { ...artifact, url: 'mailto:owner@example.test' }]
+      .map(artifact => args(ref, { mode: 'replace_all', artifact }))]) {
     assert.equal((await call(input, noContext)).error.code, -32602);
   }
+  assert.deepEqual(await state(ref), beforeInvalid);
 });
 
 test('read failures and failures after staging either write commit nothing and hide internal details', async () => {
-  for (const mode of ['append', 'replace_section']) for (const failAt of ['get', 'update', 'create']) {
-    const ref = await newMom(), before = await state(ref), input = args(ref, { mode, section: 1 });
+  for (const mode of ['append', 'replace_section', 'replace_all']) for (const failAt of ['get', 'update', 'create']) {
+    const ref = await newMom({ artifact, syncedHash: sha256(rich) }), before = await state(ref);
+    const input = args(ref, { mode, section: 1, ...(mode === 'replace_all' && { artifact: { title: 'New source' } }) });
     const broken = withTransaction(callback => db.runTransaction(transaction => callback({
       get: async ref => { const value = await transaction.get(ref); if (failAt === 'get') throw new Error('secret-database-details'); return value; },
       update: (...args) => { transaction.update(...args); if (failAt === 'update') throw new Error('secret-database-details'); },
@@ -361,8 +431,15 @@ test('read failures and failures after staging either write commit nothing and h
 });
 
 test('a lost commit acknowledgement or closed caller leaves one complete edit; retrying the old read cannot duplicate it', async () => {
-  for (const mode of ['append', 'replace_section']) for (const close of [false, true]) {
-    const ref = await newMom(), abort = new AbortController(), input = args(ref, { mode, section: 1 });
+  const original = splitSections(rich), html = markdownToHtml('Added');
+  const expected = {
+    append: rich + html,
+    replace_section: original[0].html + html + original.slice(2).map(section => section.html).join(''),
+    replace_all: html,
+  };
+  for (const mode of Object.keys(expected)) for (const close of [false, true]) {
+    const ref = await newMom({ artifact, syncedHash: sha256(rich) }), abort = new AbortController();
+    const input = args(ref, { mode, section: 1 });
     const lost = withTransaction(async callback => {
       const value = await db.runTransaction(callback);
       if (close) { abort.abort(); return value; }
@@ -379,9 +456,9 @@ test('a lost commit acknowledgement or closed caller leaves one complete edit; r
       assert.doesNotMatch(JSON.stringify(failed), /lost-ack-secret/);
     }
     const saved = await state(ref);
-    const original = splitSections(rich);
-    assert.equal(saved.data.content, mode === 'append' ? rich + markdownToHtml('Added')
-      : original[0].html + markdownToHtml('Added') + original.slice(2).map(section => section.html).join(''));
+    assert.equal(saved.data.content, expected[mode]);
+    assert.deepEqual(saved.data.artifact, artifact);
+    assert.equal(saved.data.syncedHash, sha256(mode === 'replace_all' ? html : rich));
     assert.equal(saved.data.prevEdited, 100); assert.deepEqual(saved.data.editedBy, context.owner);
     assert.equal(saved.backups.length, 1); assert.equal(saved.backups[0].afterEdited, saved.data.edited);
     assert.equal((await call(input)).result.content[0].text, 'This MoM changed since you read it: read it again.');

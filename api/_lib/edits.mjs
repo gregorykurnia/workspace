@@ -2,17 +2,22 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { ConnectorError } from './firebase.mjs';
 import { delta, readInputs, splitSections, visiblePlace } from './reads.mjs';
-import { markdownToHtml, MAX_CONTENT_BYTES } from './saves.mjs';
+import { artifactInput, hashContent, markdownToHtml, MAX_CONTENT_BYTES } from './saves.mjs';
 
-export const editInputMessage = 'Check edit_mom inputs: give one MoM id, its exact expectEdited value (null if never edited), and mode append, replace_section or undo. Append and replace_section need markdown; replace_section also needs a nonnegative section number.';
+export const editInputMessage = 'Check edit_mom inputs: give one MoM id, its exact expectEdited value (null if never edited), and mode append, replace_section, replace_all or undo. Append and replace_section need markdown; replace_section also needs a nonnegative section number. Replace_all needs nonblank markdown. An artifact needs a title of 1–200 characters and its optional URL must start with http:// or https://.';
 export const editInputs = z.object({
   id: readInputs.shape.id,
   expectEdited: z.union([z.number(), z.string(), z.null()]),
-  mode: z.enum(['append', 'replace_section', 'undo']),
+  mode: z.enum(['append', 'replace_section', 'replace_all', 'undo']),
   section: z.number().int().nonnegative().optional(),
   markdown: z.string().optional(),
-}).refine(args => args.mode === 'undo' || (typeof args.markdown === 'string'
-  && (args.mode !== 'replace_section' || args.section !== undefined)));
+  artifact: artifactInput,
+}).refine(args => {
+  if (args.mode === 'undo') return true;
+  if (args.markdown === undefined) return false;
+  if (args.mode === 'replace_all') return args.markdown.trim().length > 0;
+  return args.mode !== 'replace_section' || args.section !== undefined;
+});
 
 export async function editMom({ db, owner, origin }, input, now = Date.now()) {
   const parsed = editInputs.safeParse(input);
@@ -36,7 +41,7 @@ export async function editMom({ db, owner, origin }, input, now = Date.now()) {
     const previous = item.edited ?? null;
     if (previous !== args.expectEdited) throw new ConnectorError('This MoM changed since you read it: read it again.');
 
-    let content;
+    let content, syncFields;
     if (args.mode === 'undo') {
       // Equality filters need no extra composite index; normally exactly one
       // backup matches because every chat edit gets a distinct version.
@@ -47,6 +52,19 @@ export async function editMom({ db, owner, origin }, input, now = Date.now()) {
         throw new ConnectorError('Nothing to undo: the MoM changed after the last chat edit.');
       }
       content = latest.content;
+      // Only edits that changed sync metadata backed it up. Null marks an absent field.
+      if (Object.hasOwn(latest, 'syncedHash')) {
+        syncFields = {
+          syncedHash: latest.syncedHash ?? FieldValue.delete(),
+          artifact: latest.artifact ?? FieldValue.delete(),
+        };
+      }
+    } else if (args.mode === 'replace_all') {
+      if (!artifactInput.safeParse(item.artifact).data && !(item.source === 'claude-chat' && args.artifact)) {
+        throw new ConnectorError("This MoM wasn't saved from chat: append or replace a section instead.");
+      }
+      content = markdownToHtml(args.markdown);
+      syncFields = { syncedHash: hashContent(content), ...(args.artifact && { artifact: args.artifact }) };
     } else if (args.mode === 'append') {
       content = before + markdownToHtml(args.markdown);
     } else {
@@ -68,9 +86,11 @@ export async function editMom({ db, owner, origin }, input, now = Date.now()) {
     transaction.update(ref, {
       content, edited, editedBy: { uid: owner.uid, name: owner.name },
       prevEdited: typeof previous === 'number' ? previous : FieldValue.delete(),
+      ...syncFields,
     });
     transaction.create(backup, {
       momId: args.id, content: before, edited: previous, afterEdited: edited, mode: args.mode, savedAt: now,
+      ...(syncFields && { syncedHash: item.syncedHash ?? null, artifact: item.artifact ?? null }),
     });
     return { id: args.id, url, edited, backupId: backup.id };
   });
